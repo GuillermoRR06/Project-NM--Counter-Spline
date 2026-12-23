@@ -1,9 +1,11 @@
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QListWidget,
     QVBoxLayout, QHBoxLayout, QGridLayout,
-    QFrame, QMessageBox, QSizePolicy)
+    QFrame, QMessageBox, QSizePolicy, QDialog)
 from PySide6.QtCore import Qt
 from interface.graph_widget import GraphWidget
+from interface.interpolation_screen import InterpolationScreen
+from logic.interpolation import build_trajectory
 
 # Pantalla Principal
 class GameScreen(QWidget):
@@ -27,12 +29,8 @@ class GameScreen(QWidget):
         # Jugadores activos
         self.active_players = [1, 2]
 
-        # Historial de funciones
-        self.function_history = [
-            "f(x) = x²",
-            "f(x) = 2x + 1",
-            "f(x) = x³ - 2x"
-        ]
+        # Historial privado de cada jugador
+        self.histories = {1: [], 2: []}
 
         self.create_interface()
 
@@ -121,7 +119,8 @@ class GameScreen(QWidget):
         history_panel.setMinimumHeight(160)
 
         self.history_list = QListWidget()
-        self.history_list.addItems(self.function_history)
+        self.history_list.currentRowChanged.connect(
+            self.show_selected_function)
 
         history_panel.layout().addWidget(self.history_list)
 
@@ -196,66 +195,68 @@ class GameScreen(QWidget):
         self.players_label.setText(f"{count} jugadores vivos")
 
     def eliminate_player(self, player_id):
-        # Comprobar que el jugador siga activo
         if player_id not in self.active_players:
             return
-        # Eliminar al jugador de la lista
         self.active_players.remove(player_id)
-        # Actualizar la cantidad de jugadores
         self.update_players_display()
-        # Si el jugador eliminado tenía el turno, seleccionar al primer jugador que siga activo
+
+        if len(self.active_players) == 1:
+            self.hide_data()
+            self.turn_label.setText(f"GANA EL JUGADOR {self.active_players[0]}")
+            for button in (self.reveal_button, self.end_turn_button,
+                           self.attack_button, self.interpolate_button):
+                button.setDisabled(True)
+            return
+
         if player_id == self.current_player:
-            self.data_visible = False
-            self.data_label.setText("Datos ocultos.\nPresiona Revelar datos.")
-            self.reveal_button.setText("REVELAR DATOS")
-            if self.active_players:
-                self.current_player = self.active_players[0]
-                self.update_turn_display()
-            else:
-                self.turn_label.setText("PARTIDA FINALIZADA")
-                self.end_turn_button.setDisabled(True)
-                self.reveal_button.setDisabled(True)
+            self.hide_data()
+            self.current_player = self.active_players[0]
+            self.update_turn_display()
+
+    def hide_data(self):
+        self.data_visible = False
+        self.data_label.setText("Datos ocultos.\nPresiona Revelar datos.")
+        self.reveal_button.setText("REVELAR DATOS")
+        self.history_list.clear()
+        self.graph.plot_trajectory()
 
     def reveal_data(self):
-        self.data_visible = not self.data_visible
         if self.data_visible:
-            # Obtener los datos del jugador actual
-            data = self.player_data[self.current_player]
-            self.data_label.setText(
-                f"JUGADOR {self.current_player}\n\n"
-                "Coordenadas:\n"
-                f"X: {data['x']}\n"
-                f"Y: {data['y']}")
-            self.reveal_button.setText("OCULTAR DATOS")
-        else:
-            self.data_label.setText("Datos ocultos.\nPresiona Revelar datos.")
-            self.reveal_button.setText("REVELAR DATOS")
+            self.hide_data()
+            return
+        self.data_visible = True
+        data = self.player_data[self.current_player]
+        self.data_label.setText(
+            f"JUGADOR {self.current_player}\n\n"
+            "Coordenadas:\n"
+            f"X: {data['x']}\n"
+            f"Y: {data['y']}")
+        self.reveal_button.setText("OCULTAR DATOS")
+        self.graph.plot_trajectory([(data["x"], data["y"])])
+        self.refresh_history()
 
     def end_turn(self):
         if len(self.active_players) <= 1:
             return
-        if self.current_player in self.active_players:
-            current_index = self.active_players.index(self.current_player)
-            next_index = (current_index + 1) % len(self.active_players)
-            self.current_player = self.active_players[next_index]
-        else:
-            self.current_player = self.active_players[0]
-        # Ocultar los datos del turno anterior
-        self.data_visible = False
-        self.data_label.setText("Datos ocultos.\nPresiona Revelar datos.")
-        self.reveal_button.setText("REVELAR DATOS")
+        index = self.active_players.index(self.current_player)
+        self.current_player = self.active_players[
+            (index + 1) % len(self.active_players)]
+        self.hide_data()
         self.update_turn_display()
-    
-    def add_function_to_history(self, function_text):
-        # Evitar agregar textos vacíos
-        if not function_text.strip():
-            return
-        # Guardar la función en la lista de datos
-        self.function_history.append(function_text)
-        # Mostrarla en el historial de la interfaz
-        self.history_list.addItem(function_text)
-        # Seleccionar automáticamente la última función
+
+    def refresh_history(self):
+        self.history_list.clear()
+        for n, shot in enumerate(self.histories[self.current_player], 1):
+            self.history_list.addItem(
+                f"{n}. {shot['method']} ({len(shot['points'])} puntos)")
         self.history_list.setCurrentRow(self.history_list.count() - 1)
+
+    def show_selected_function(self, row):
+        if row < 0 or not self.data_visible:
+            return
+        shot = self.histories[self.current_player][row]
+        xs, ys = build_trajectory(*zip(*shot["points"]), shot["method"])
+        self.graph.plot_trajectory(shot["points"], xs, ys)
 
     def attack(self):
         QMessageBox.information(
@@ -265,8 +266,14 @@ class GameScreen(QWidget):
         )
 
     def interpolate(self):
-        QMessageBox.information(
-            self,
-            "Interpolación",
-            "Aquí se abrirá la pantalla de interpolación."
-        )
+        data = self.player_data[self.current_player]
+        dialog = InterpolationScreen((data["x"], data["y"]), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.histories[self.current_player].append(dialog.result_data)
+        if self.data_visible:
+            self.refresh_history()
+        else:
+            QMessageBox.information(
+                self, "Función guardada",
+                "Pulsa Revelar datos para verla en tu historial.")
