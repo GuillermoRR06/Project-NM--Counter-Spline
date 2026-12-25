@@ -1,6 +1,5 @@
 """
 Métodos de interpolación del juego.
-Solo usa NumPy: no depende de la interfaz y se puede probar por separado.
 """
 import numpy as np
 
